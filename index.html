@@ -859,6 +859,10 @@
   const OBJ_RESPAWN_LARGE = 30;   // Tier 4-5: houses, shops, offices, skyscrapers
   const OBJ_RESPAWN_RETRY = 2.0;  // Delay when blocked by any alive hole
   const SPAWN_ANIM_DUR = 0.4;     // 0.4s scale-in pop animation
+  const AI_CHASE_MIN = 2.5;
+  const AI_CHASE_MAX = 6.0;
+  const AI_CHASE_COOLDOWN_MIN = 3.0;
+  const AI_CHASE_COOLDOWN_MAX = 5.0;
 
   const PLAYER_COLORS = [
     { name: 'Cyan', hex: '#00e5ff' },
@@ -2028,6 +2032,11 @@
         // AI state
         targetObj: null,
         retargetTimer: rand(0.1, 0.5),
+        chaseTarget: null,
+        chaseDuration: 0,
+        chaseTimer: 0,
+        chaseCooldown: 0,
+        lastChasedHole: null,
         patrolX: rand(260, WORLD_SIZE - 260),
         patrolY: rand(260, WORLD_SIZE - 260),
         patrolTimer: rand(2, 5),
@@ -2287,13 +2296,35 @@
 
       let goalX = null, goalY = null;
 
-      // 2. Chase smaller nearby holes if safe
-      if (!fleeActive) {
+      // 2. Chase smaller nearby holes with randomized interest time (2.5-6s) & cooldown (3-5s)
+      if (h.chaseCooldown > 0) {
+        h.chaseCooldown = Math.max(0, h.chaseCooldown - dt);
+        if (h.chaseCooldown === 0) h.lastChasedHole = null;
+      }
+
+      const chaseRange = Math.max(260, h.r * 3.8);
+      if (h.chaseTarget) {
+        const t = h.chaseTarget;
+        h.chaseTimer -= dt;
+        const d = t.alive ? Math.hypot(t.x - h.x, t.y - h.y) : Infinity;
+        const stillEligible = t.alive && t.invulnTimer <= 0 && h.r >= t.r * 1.18 && d <= chaseRange;
+        if (!stillEligible || h.chaseTimer <= 0) {
+          // Abandoned (timed out, lost target, or out of range) -> enter 3-5s cooldown
+          h.lastChasedHole = t;
+          h.chaseTarget = null;
+          h.chaseDuration = 0;
+          h.chaseTimer = 0;
+          h.chaseCooldown = rand(AI_CHASE_COOLDOWN_MIN, AI_CHASE_COOLDOWN_MAX);
+        } else if (!fleeActive) {
+          goalX = t.x;
+          goalY = t.y;
+        }
+      } else if (!fleeActive && h.chaseCooldown <= 0) {
         let bestHole = null;
-        let bestD = Math.max(260, h.r * 3.8);
+        let bestD = chaseRange;
         for (let i = 0; i < this.holes.length; i++) {
           const o = this.holes[i];
-          if (o === h || !o.alive || o.invulnTimer > 0) continue;
+          if (o === h || !o.alive || o.invulnTimer > 0 || o === h.lastChasedHole) continue;
           if (h.r >= o.r * 1.18) {
             const d = Math.hypot(o.x - h.x, o.y - h.y);
             if (d < bestD) {
@@ -2303,6 +2334,9 @@
           }
         }
         if (bestHole) {
+          h.chaseTarget = bestHole;
+          h.chaseDuration = rand(AI_CHASE_MIN, AI_CHASE_MAX);
+          h.chaseTimer = h.chaseDuration;
           goalX = bestHole.x;
           goalY = bestHole.y;
         }
@@ -2490,10 +2524,22 @@
       big.score += scoreGain;
       big.eatenRivals++;
 
+      // Reset chaser's chase interest & cooldown immediately upon swallowing a target
+      big.chaseTarget = null;
+      big.chaseDuration = 0;
+      big.chaseTimer = 0;
+      big.chaseCooldown = 0;
+      big.lastChasedHole = null;
+
       small.alive = false;
       small.respawnTimer = RESPAWN_DELAY;
       small.killedBy = big.name;
       small.targetObj = null;
+      small.chaseTarget = null;
+      small.chaseDuration = 0;
+      small.chaseTimer = 0;
+      small.chaseCooldown = 0;
+      small.lastChasedHole = null;
 
       // Shrink loser moderately instead of wiping score completely
       small.score = Math.max(0, Math.floor(small.score * 0.72));
