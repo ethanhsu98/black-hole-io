@@ -4,6 +4,12 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="description" content="VOID CITY — A 2.5D arcade black hole city-swallowing game built with HTML5 Canvas and vanilla JavaScript." />
+<meta name="theme-color" content="#0b1024" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="VOID CITY" />
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2300e5ff'/%3E%3Ccircle cx='16' cy='16' r='11' fill='%23060811'/%3E%3C/svg%3E" />
 <title>VOID CITY — 2.5D Arcade Black Hole Game</title>
 <style>
@@ -453,6 +459,80 @@
     margin-bottom: 6px;
   }
 
+  .label-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .label-row label {
+    margin-bottom: 0;
+  }
+
+  .duration-val {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  #duration-slider {
+    width: 100%;
+    height: 28px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+    accent-color: var(--accent);
+    touch-action: pan-x;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  #duration-slider::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  #duration-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    margin-top: -7px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 10px rgba(0, 229, 255, 0.45);
+  }
+
+  #duration-slider::-moz-range-track {
+    height: 6px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  #duration-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 10px rgba(0, 229, 255, 0.45);
+  }
+
+  .slider-ticks {
+    display: flex;
+    justify-content: space-between;
+    padding: 0 2px;
+    margin-top: 2px;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--hud-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
   #player-name {
     width: 100%;
     height: 44px;
@@ -797,9 +877,20 @@
       <div class="swatches" id="color-swatches" role="radiogroup" aria-label="Hole rim color"></div>
     </div>
 
+    <div class="form-group">
+      <div class="label-row">
+        <label for="duration-slider">Match Time</label>
+        <span id="duration-value" class="duration-val">3 min</span>
+      </div>
+      <input id="duration-slider" type="range" min="2" max="8" step="1" value="3" aria-label="Match duration in minutes" />
+      <div class="slider-ticks" aria-hidden="true">
+        <span>2m</span><span>3m</span><span>4m</span><span>5m</span><span>6m</span><span>7m</span><span>8m</span>
+      </div>
+    </div>
+
     <button id="play-btn" class="primary-btn" type="button">Play</button>
     <div class="start-meta">
-      3-minute match • <strong>WASD / Arrows / Mouse</strong> on desktop • <strong>Touch &amp; drag</strong> anywhere on mobile
+      <span id="start-meta-duration">3-minute match</span> • <strong>WASD / Arrows / Mouse</strong> on desktop • <strong>Touch &amp; drag</strong> anywhere on mobile
     </div>
   </div>
 </div>
@@ -1873,7 +1964,8 @@
 
       this.selectedColor = PLAYER_COLORS[0].hex;
       this.state = 'menu'; // 'menu' | 'playing' | 'gameover'
-      this.timeLeft = MATCH_DURATION;
+      this.matchDuration = MATCH_DURATION;
+      this.timeLeft = this.matchDuration;
       this.elapsed = 0;
       this.lastTickSec = 11;
       this.playerTierIdx = 0;
@@ -1917,6 +2009,25 @@
     }
 
     _initUI() {
+      // Match duration slider (2–8 minutes)
+      const durSlider = document.getElementById('duration-slider');
+      const durVal = document.getElementById('duration-value');
+      const metaDur = document.getElementById('start-meta-duration');
+      if (durSlider) {
+        const applyDuration = () => {
+          const mins = clamp(parseInt(durSlider.value, 10) || 3, 2, 8);
+          this.matchDuration = mins * 60;
+          if (this.state === 'menu') this.timeLeft = this.matchDuration;
+          if (durVal) durVal.textContent = `${mins} min`;
+          if (metaDur) metaDur.textContent = `${mins}-minute match`;
+          if (this.elTimer && this.state === 'menu') {
+            this.elTimer.textContent = `${String(mins).padStart(2, '0')}:00`;
+          }
+        };
+        durSlider.addEventListener('input', applyDuration);
+        applyDuration();
+      }
+
       // Color swatches
       const wrap = document.getElementById('color-swatches');
       PLAYER_COLORS.forEach((c, idx) => {
@@ -2061,7 +2172,7 @@
       this.sound.unlock();
       this._buildWorld();
       this.state = 'playing';
-      this.timeLeft = MATCH_DURATION;
+      this.timeLeft = this.matchDuration;
       this.lastTickSec = 11;
       this.playerTierIdx = 0;
       this.hudTimer = 0;
