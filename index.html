@@ -854,6 +854,11 @@
   const HOLE_EAT_RATIO = 1.15;
   const RESPAWN_DELAY = 3.2;
   const INVULN_DURATION = 2.8;
+  const OBJ_RESPAWN_SMALL = 10;   // Tier 1-2: cones, pedestrians, hydrants, lampposts, benches, bushes
+  const OBJ_RESPAWN_MEDIUM = 18;  // Tier 3: trees, cars, trucks
+  const OBJ_RESPAWN_LARGE = 30;   // Tier 4-5: houses, shops, offices, skyscrapers
+  const OBJ_RESPAWN_RETRY = 2.0;  // Delay when blocked by any alive hole
+  const SPAWN_ANIM_DUR = 0.4;     // 0.4s scale-in pop animation
 
   const PLAYER_COLORS = [
     { name: 'Cyan', hex: '#00e5ff' },
@@ -889,6 +894,12 @@
 
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
   const lerp = (a, b, t) => a + (b - a) * t;
+  const easeOutBack = (t) => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    const x = t - 1;
+    return 1 + c3 * x * x * x + c1 * x * x;
+  };
   const distSq = (ax, ay, bx, by) => {
     const dx = ax - bx, dy = ay - by;
     return dx * dx + dy * dy;
@@ -1228,6 +1239,9 @@
         hole: null,
         startX: opts.x,
         startY: opts.y,
+        originX: opts.x,
+        originY: opts.y,
+        spawnAnimT: 1,
         tiltAngle: 0,
         spin: rand(-0.6, 0.6),
         dynamic: false,
@@ -1523,6 +1537,10 @@
         hole: null,
         startX: x,
         startY: y,
+        originX: x,
+        originY: y,
+        originAngle: angle,
+        spawnAnimT: 1,
         tiltAngle: 0,
         spin: rand(-0.4, 0.4),
         dynamic: true,
@@ -1572,6 +1590,10 @@
         hole: null,
         startX: x,
         startY: y,
+        originX: x,
+        originY: y,
+        originAngle: ang,
+        spawnAnimT: 1,
         tiltAngle: 0,
         spin: rand(-0.8, 0.8),
         dynamic: true,
@@ -1853,13 +1875,14 @@
       this.playerTierIdx = 0;
       this.hudTimer = 0;
       this.hintTimer = 0;
-      this.respawnSpawnTimer = 0;
 
       // World data
       this.blocks = [];
       this.objects = [];
       this.fallingObjects = [];
       this.pulledObjects = new Set();
+      this.respawnQueue = [];
+      this.spawningObjects = new Set();
       this.holes = [];
       this.player = null;
       this.particles = [];
@@ -1957,6 +1980,8 @@
       this.nextObjId = city.nextId;
       this.fallingObjects = [];
       this.pulledObjects.clear();
+      this.respawnQueue = [];
+      this.spawningObjects.clear();
       this.particles = [];
       this.shockwaves = [];
       this.popups = [];
@@ -2190,14 +2215,9 @@
       // Update moving cars/pedestrians & falling animations
       this._updateDynamicObjects(dt, true);
       this._updateFallingObjects(dt);
+      this._updateRespawningObjects(dt);
+      this._updateSpawningObjects(dt);
       this._updateFX(dt);
-
-      // Gentle ambient city replenishment
-      this.respawnSpawnTimer -= dt;
-      if (this.respawnSpawnTimer <= 0) {
-        this.respawnSpawnTimer = 2.0;
-        this._replenishAmbient();
-      }
 
       this._updateCamera(dt);
 
@@ -2371,6 +2391,8 @@
           obj.pullVx = 0;
           obj.pullVy = 0;
           obj.pullTilt = 0;
+          obj.spawnAnimT = 1;
+          this.spawningObjects.delete(obj);
           this.pulledObjects.delete(obj);
           this.hash.remove(obj);
           this.fallingObjects.push(obj);
@@ -2626,35 +2648,86 @@
         }
 
         if (obj.fallT >= 1) {
-          obj.state = 'eaten';
+          obj.state = 'respawning';
+          obj.hole = null;
+          obj.respawnTimer = this._getRespawnDelay(obj);
+          this.respawnQueue.push(obj);
           this.fallingObjects.splice(i, 1);
         }
       }
     }
 
-    _replenishAmbient() {
-      let cars = 0, peds = 0;
-      for (let i = 0; i < this.objects.length; i++) {
-        const o = this.objects[i];
-        if (o.state !== 'active') continue;
-        if (o.type === 'car' || o.type === 'truck') cars++;
-        else if (o.type === 'pedestrian') peds++;
+    _getRespawnDelay(obj) {
+      if (obj.tier <= 2) return OBJ_RESPAWN_SMALL;
+      if (obj.tier === 3) return OBJ_RESPAWN_MEDIUM;
+      return OBJ_RESPAWN_LARGE;
+    }
+
+    _isRespawnSafe(x, y, objR) {
+      for (let i = 0; i < this.holes.length; i++) {
+        const h = this.holes[i];
+        if (!h.alive) continue;
+        const minD = h.r + objR + 14;
+        if (distSq(x, y, h.x, h.y) < minD * minD) return false;
       }
-      if (cars < 28) {
-        const v = CityGenerator.spawnVehicle(this.nextObjId++, Math.random() < 0.18);
-        this.objects.push(v);
-        this.hash.insert(v);
-      }
-      if (peds < 65) {
-        for (let k = 0; k < 3; k++) {
-          const p = CityGenerator.spawnPedestrian(this.nextObjId++, this.blocks);
-          this.objects.push(p);
-          this.hash.insert(p);
+      return true;
+    }
+
+    _updateRespawningObjects(dt) {
+      for (let i = this.respawnQueue.length - 1; i >= 0; i--) {
+        const obj = this.respawnQueue[i];
+        obj.respawnTimer -= dt;
+        if (obj.respawnTimer > 0) continue;
+
+        const rx = obj.originX;
+        const ry = obj.originY;
+        if (!this._isRespawnSafe(rx, ry, obj.r)) {
+          obj.respawnTimer = OBJ_RESPAWN_RETRY;
+          continue;
         }
+
+        this.respawnQueue.splice(i, 1);
+        obj.x = rx;
+        obj.y = ry;
+        obj.startX = rx;
+        obj.startY = ry;
+        obj.state = 'active';
+        obj.scored = false;
+        obj.fallT = 0;
+        obj.hole = null;
+        obj.pullVx = 0;
+        obj.pullVy = 0;
+        obj.pullTilt = 0;
+        obj.spawnAnimT = 0;
+
+        if (obj.type === 'car' || obj.type === 'truck') {
+          obj.angle = obj.originAngle;
+          obj.vx = Math.cos(obj.angle) * obj.speed;
+          obj.vy = Math.sin(obj.angle) * obj.speed;
+        } else if (obj.type === 'pedestrian') {
+          obj.angle = obj.originAngle !== undefined ? obj.originAngle : rand(0, Math.PI * 2);
+          obj.vx = Math.cos(obj.angle) * obj.speed;
+          obj.vy = Math.sin(obj.angle) * obj.speed;
+        }
+
+        this.hash.insert(obj);
+        this.spawningObjects.add(obj);
       }
-      // Compact eaten objects occasionally so array stays tight
-      if (this.objects.length > 1100) {
-        this.objects = this.objects.filter((o) => o.state !== 'eaten');
+    }
+
+    _updateSpawningObjects(dt) {
+      if (this.spawningObjects.size === 0) return;
+      for (const obj of this.spawningObjects) {
+        if (obj.state !== 'active') {
+          obj.spawnAnimT = 1;
+          this.spawningObjects.delete(obj);
+          continue;
+        }
+        obj.spawnAnimT += dt / SPAWN_ANIM_DUR;
+        if (obj.spawnAnimT >= 1) {
+          obj.spawnAnimT = 1;
+          this.spawningObjects.delete(obj);
+        }
       }
     }
 
@@ -3043,11 +3116,26 @@
       }
     }
 
+    _getSpawnScale(o) {
+      if (o.state === 'active' && o.spawnAnimT !== undefined && o.spawnAnimT < 1) {
+        return Math.max(0.05, easeOutBack(clamp(o.spawnAnimT, 0, 1)));
+      }
+      return 1;
+    }
+
     _renderShadow(ctx, o, cx, cy, z) {
       const sx = this._toScreenX(o.x, cx, z);
       const sy = this._toScreenY(o.y, cy, z);
       const shx = o.h * 0.28 * z;
       const shy = o.h * 0.24 * z;
+      const isSpawning = o.state === 'active' && o.spawnAnimT !== undefined && o.spawnAnimT < 1;
+      if (isSpawning) {
+        const sc = clamp(this._getSpawnScale(o), 0.05, 1.15);
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(sc, sc);
+        ctx.translate(-sx, -sy);
+      }
       if (o.w && o.d) {
         if (o.type === 'car' || o.type === 'truck') {
           ctx.save();
@@ -3064,6 +3152,7 @@
         ctx.ellipse(sx + shx * 0.65, sy + shy * 0.65, o.r * z * 0.95, o.r * z * 0.78, 0, 0, Math.PI * 2);
         ctx.fill();
       }
+      if (isSpawning) ctx.restore();
     }
 
     _renderHole(ctx, h, cx, cy, z) {
@@ -3220,8 +3309,10 @@
       const sx = this._toScreenX(o.x, cx, z);
       const sy = this._toScreenY(o.y, cy, z);
 
-      // Stage-A tipping leaning toward hole rim or active gravitational tug
+      // Stage-A tipping leaning toward hole rim, active gravitational tug, or 0.4s respawn scale-in
       const isTipping = o.state === 'falling' && o.fallT < 0.35;
+      const isSpawning = o.state === 'active' && o.spawnAnimT !== undefined && o.spawnAnimT < 1;
+      const hasPull = o.state === 'active' && o.pullTilt > 0.01;
       let transformed = false;
       if (isTipping) {
         const tp = o.fallT / 0.35;
@@ -3232,14 +3323,18 @@
         ctx.rotate(Math.sin(o.tiltAngle) * -extraTilt * 0.55);
         ctx.scale(1, lerp(1, 0.86, tp));
         ctx.translate(-sx, -sy);
-      } else if (o.state === 'active' && o.pullTilt > 0.01) {
-        const pt = o.pullTilt;
-        const ang = o.pullAngle || 0;
+      } else if (isSpawning || hasPull) {
         ctx.save();
         transformed = true;
+        const pt = hasPull ? o.pullTilt : 0;
+        const ang = hasPull ? (o.pullAngle || 0) : 0;
+        const sc = isSpawning ? this._getSpawnScale(o) : 1;
+        if (isSpawning) {
+          ctx.globalAlpha = clamp(o.spawnAnimT * 3.5, 0, 1);
+        }
         ctx.translate(sx + Math.cos(ang) * pt * 3 * z, sy + Math.sin(ang) * pt * 3 * z);
-        ctx.rotate(Math.cos(ang) * pt * 0.22);
-        ctx.scale(1, 1 - pt * 0.06);
+        if (hasPull) ctx.rotate(Math.cos(ang) * pt * 0.22);
+        ctx.scale(sc, sc * (1 - pt * 0.06));
         ctx.translate(-sx, -sy);
       }
 
